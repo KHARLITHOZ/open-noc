@@ -1,0 +1,17 @@
+[Unit]
+Description=OpenNOC collector (read-only local inventory and health)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 /opt/open-noc/noc_collector.py
+EnvironmentFile=-/etc/open-noc/env
+UMask=0002
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ReadWritePaths=/var/lib/open-noc
+ReadOnlyPaths=/opt/open-noc /etc/open-noc

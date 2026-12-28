@@ -1,0 +1,24 @@
+[Unit]
+Description=OpenNOC privileged allowlisted local agent
+After=local-fs.target
+Before=open-noc-server.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /opt/open-noc/noc_agent.py
+EnvironmentFile=-/etc/open-noc/env
+Restart=always
+RestartSec=3
+ProtectHome=true
+PrivateTmp=true
+ProtectClock=true
+ProtectKernelTunables=true
+RestrictSUIDSGID=true
+ReadWritePaths=/etc/ufw /var/backups/open-noc
+# The agent needs root for UFW and systemd actions; the allowlist is its
+# boundary, not privilege dropping. Review config/config.json before enabling
+# service_actions or backup_services.
+NoNewPrivileges=false
+
+[Install]
+WantedBy=multi-user.target

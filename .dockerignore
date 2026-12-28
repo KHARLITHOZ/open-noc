@@ -1,0 +1,13 @@
+.git
+.env
+*.key
+*.pem
+*.crt
+data/
+*.db
+state.json
+**/__pycache__
+**/*.pyc
+tests/
+docs/
+.github/

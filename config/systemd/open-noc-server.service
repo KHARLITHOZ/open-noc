@@ -1,0 +1,26 @@
+[Unit]
+Description=OpenNOC web dashboard
+After=network-online.target open-noc-agent.service
+Wants=network-online.target open-noc-agent.service
+Requires=open-noc-agent.service
+
+[Service]
+Type=simple
+User=open-noc
+Group=open-noc
+ExecStart=/usr/bin/python3 /opt/open-noc/noc_server.py
+EnvironmentFile=-/etc/open-noc/env
+Restart=always
+RestartSec=3
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ProtectClock=true
+RestrictSUIDSGID=true
+ReadWritePaths=/var/lib/open-noc
+ReadOnlyPaths=/opt/open-noc /etc/open-noc
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+
+[Install]
+WantedBy=multi-user.target

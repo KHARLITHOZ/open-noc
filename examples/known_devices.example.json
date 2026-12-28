@@ -1,0 +1,44 @@
+[
+  {
+    "mac": "02:00:00:00:00:11",
+    "name": "core-router",
+    "vendor": "Example Networks",
+    "category": "infraestructura",
+    "authorized": true,
+    "notes": "Router de laboratorio; dato ficticio",
+    "reservations": [
+      {"segment": "LAN", "ip": "10.0.0.1", "source": "static"}
+    ]
+  },
+  {
+    "mac": "02:00:00:00:00:21",
+    "name": "monitor-host",
+    "vendor": "Example Systems",
+    "category": "infraestructura",
+    "authorized": true,
+    "notes": "Host que ejecuta OpenNOC; dato ficticio",
+    "reservations": [
+      {"segment": "LAN", "ip": "10.0.0.10", "source": "static"}
+    ]
+  },
+  {
+    "mac": "02:00:00:00:00:31",
+    "name": "workstation",
+    "vendor": "Example Systems",
+    "category": "personal",
+    "authorized": true,
+    "notes": "Equipo de operación; dato ficticio",
+    "reservations": [
+      {"segment": "LAN", "ip": "10.0.0.20", "source": "dhcp"}
+    ]
+  },
+  {
+    "mac": "02:00:00:00:00:41",
+    "name": "Desconocido .99",
+    "vendor": "Unknown",
+    "category": "unknown",
+    "authorized": false,
+    "notes": "Dispositivo no autorizado de ejemplo",
+    "reservations": []
+  }
+]

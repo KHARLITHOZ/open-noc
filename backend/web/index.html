@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>OpenNOC</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+<div class="app">
+  <aside class="sidebar">
+    <div class="brand">Open<span>NOC</span><small>SOC/NOC · v1.0</small></div>
+    <nav id="nav">
+      <button data-view="dashboard" class="active">Dashboard</button>
+      <button data-view="devices">Dispositivos</button>
+      <button data-view="network">Red y DNS</button>
+      <button data-view="firewall">Firewall</button>
+      <button data-view="services">Servicios</button>
+      <button data-view="backups">Respaldos</button>
+      <button data-view="cloud">Cloud &amp; Deployments</button>
+      <button data-view="soc">SOC Center</button>
+      <button data-view="audit">Auditoría</button>
+    </nav>
+    <div class="sidefoot">
+      <div class="tiny">Acceso privado · acciones autorizadas</div>
+      <div class="user"><span id="who">—</span><button id="logout" class="link">Salir</button></div>
+    </div>
+  </aside>
+  <div class="main">
+    <header class="topbar">
+      <div><h1 id="viewTitle">Dashboard</h1><div class="sub" id="updated">Cargando…</div></div>
+      <div class="tools">
+        <input id="search" type="search" placeholder="Filtrar tablas…" aria-label="Filtrar">
+        <button id="refresh" title="Actualizar ahora">↻</button>
+        <button id="bell" title="Notificaciones">Alertas <span id="bellCount" class="count">0</span></button>
+        <button id="export" title="Exportar informe CSV">Exportar CSV</button>
+      </div>
+    </header>
+    <div id="banner" class="hidden"></div>
+    <main id="content"><div class="loading">Cargando datos reales…</div></main>
+  </div>
+</div>
+<div id="modal" class="modal hidden" role="dialog" aria-modal="true"><div class="modal-card"><div class="modal-head"><h2 id="modalTitle"></h2><button id="modalX" class="link">✕</button></div><div id="modalBody"></div><div id="modalActions" class="modal-actions"></div></div></div>
+<div id="toast" class="toast hidden"></div>
+<script src="/static/app.js"></script>
+</body>
+</html>
