@@ -60,7 +60,7 @@ input{width:100%;padding:10px 11px;border-radius:8px;border:1px solid #334155;ba
 button{width:100%;margin-top:18px;padding:11px;border:0;border-radius:8px;background:#0ea5e9;color:#03111d;font-weight:700;cursor:pointer}
 .err{background:#3b1720;border:1px solid #7f1d1d;color:#fecaca;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:.86rem}
 </style></head><body><form method="post" action="/login">
-<h1>OpenNOC</h1><p>Acceso privado · infraestructura autorizada</p>
+<img src="/static/logo.svg" alt="" width="44" height="44" style="display:block;margin-bottom:12px"><h1>OpenNOC</h1><p>Acceso privado · infraestructura autorizada</p>
 {error}<input type="hidden" name="csrf" value="{csrf}">
 <label for="username">Usuario</label><input id="username" name="username" autocomplete="username" required maxlength="64">
 <label for="password">Contraseña</label><input id="password" name="password" type="password" autocomplete="current-password" required maxlength="256">
