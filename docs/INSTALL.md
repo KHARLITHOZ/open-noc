@@ -47,7 +47,13 @@ curl -s http://127.0.0.1:8088/healthz
 systemctl --failed --no-pager
 ```
 
-### TLS
+### TLS (obligatorio fuera de loopback)
+
+El servidor no arranca si escucha en una dirección no local sin TLS, salvo que
+pongas `allow_insecure_http: true` de forma explícita. `trusted_proxies` define quién
+puede enviar `X-Forwarded-For`.
+
+### Certificado
 
 Genera un certificado (autofirmado o de tu CA interna) y apunta `tls_cert`/`tls_key`
 en la configuración:
@@ -61,8 +67,15 @@ sudo chown -R root:open-noc /etc/open-noc/tls
 sudo chmod 0640 /etc/open-noc/tls/server.key
 ```
 
-Con TLS activo deja `cookie_secure: true`. Si sirves por HTTP en local solo para una
-prueba, pon `OPENNOC_COOKIE_SECURE=0` y no lo uses en producción.
+Con TLS activo deja `cookie_secure: true`. HTTP solo se permite en loopback o con
+`allow_insecure_http: true`; en ese caso `OPENNOC_COOKIE_SECURE=0` y nunca en producción.
+
+### MFA (opcional)
+
+```bash
+pip install -r requirements-mfa.txt
+```
+Actívalo en **Auditoría → Seguridad de la cuenta**. Detalles en [MFA.md](MFA.md).
 
 ## 3. Instalación con Docker (modo DEMO / solo lectura)
 

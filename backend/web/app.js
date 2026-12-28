@@ -24,6 +24,7 @@ function toast(msg, kind = 'ok') {
   const el = $('#toast'); el.className = 'toast ' + (kind === 'err' ? 'err' : kind === 'info' ? 'info' : ''); el.textContent = msg; el.classList.remove('hidden');
   clearTimeout(el._t); el._t = setTimeout(() => el.classList.add('hidden'), 4200);
 }
+function hideBanner() { const b = $('#banner'); if (b) b.classList.add('hidden'); }
 function showBanner(msg, kind = 'bad') {
   const b = $('#banner'); if (!msg) { b.classList.add('hidden'); return; }
   b.className = 'panel'; b.style.borderColor = kind === 'bad' ? '#7f1d1d' : '#92400e'; b.style.background = kind === 'bad' ? '#3b1117' : '#3b2a05'; b.style.color = kind === 'bad' ? '#fecaca' : '#fde68a'; b.textContent = msg; b.classList.remove('hidden');
@@ -75,7 +76,7 @@ const exportTypes = { dashboard: 'devices', devices: 'devices', network: 'reserv
 
 async function loadView(view, silent = false) {
   if (!endpoints[view]) return;
-  S.view = view; navFor(view); $('#viewTitle').textContent = titles[view]; setExport(exportTypes[view]);
+  S.view = view; navFor(view); $('#viewTitle').textContent = titles[view]; setExport(exportTypes[view]); hideBanner();
   if (!silent) $('#content').innerHTML = '<div class="loading">Cargando datos reales…</div>';
   try {
     const d = await api(endpoints[view]);
@@ -103,8 +104,9 @@ function render(view, d) {
 }
 
 /* ---------- Dashboard ---------- */
+const METRIC_COLUMNS = { latency: 'latency_ms', load: 'load1' };
 function metricValue(metrics, metric) {
-  if (metric === 'latency') metric = 'latency_ms';
+  metric = METRIC_COLUMNS[metric] || metric;
   if (metric === 'traffic') {
     return metrics.map((m, i) => {
       if (!i) return { ts: m.ts, v: 0 };
@@ -123,6 +125,7 @@ function renderDashboard(d) {
   const activeAlerts = (d.alerts || []).filter(a => !a.resolved_at);
   const critical = activeAlerts.filter(a => a.severity === 'critical');
   if (critical.length) showBanner(`${critical.length} alerta(s) crítica(s) activa(s): ${critical.slice(0, 2).map(a => a.message).join(' · ')}`, 'bad');
+  else hideBanner();
   const cards = [
     { k: 'Internet', v: s.internet?.ok ? `OK · ${s.internet.latency_ms ?? '-'} ms` : 'FALLO', h: `HTTP ${s.internet?.http ?? '-'}`, metric: 'latency', cls: s.internet?.ok ? '' : 'bad' },
     { k: 'Firewall UFW', v: fw.ufw_active ? 'Activo' : 'Inactivo', h: `${fw.rules_count ?? '-'} reglas`, metric: null, cls: fw.ufw_active ? '' : 'bad' },
@@ -333,6 +336,54 @@ function renderSoc(d) {
   $$('#content [data-ack]').forEach(b => b.onclick = () => confirmAction({ title: 'Reconocer alerta', description: 'Registra reconocimiento y evidencia sin cerrar el incidente.', needNote: true, confirmLabel: 'Reconocer', onConfirm: async (note) => { await api('/api/soc/alert/ack', { method: 'POST', body: { id: Number(b.dataset.ack), note } }); loadView('soc', true); } }));
   $$('#content [data-resolve]').forEach(b => b.onclick = () => confirmAction({ title: 'Cerrar alerta', description: 'Cierra el incidente con nota/evidencia. Si la condición persiste el colector puede generar una nueva alerta.', needNote: true, danger: true, confirmLabel: 'Cerrar alerta', onConfirm: async (note) => { await api('/api/soc/alert/resolve', { method: 'POST', body: { id: Number(b.dataset.resolve), note } }); loadView('soc', true); } }));
   $$('#content [data-export]').forEach(b => b.onclick = () => location.href = '/api/export.csv?type=' + encodeURIComponent(b.dataset.export));
+  const mfaOn = !!S.me?.mfa_enabled, mfaAvail = !!S.me?.mfa_available;
+  const sec = `<div class="panel"><div class="panel-head"><h2>Seguridad de la cuenta</h2><span class="small muted">${mfaOn ? 'MFA activo' : 'MFA inactivo'}</span></div>
+    <p class="small muted">${mfaAvail ? '' : 'MFA no disponible: falta la dependencia opcional pyotp en el servidor.'}</p>
+    ${mfaAvail ? `<div class="actions"><button class="btn ${mfaOn ? 'danger' : 'primary'}" id="mfaToggle">${mfaOn ? 'Desactivar MFA' : 'Activar MFA'}</button></div>` : ''}</div>`;
+  $('#content').insertAdjacentHTML('beforeend', sec);
+  const btn = $('#mfaToggle');
+  if (btn) btn.onclick = () => mfaOn ? disableMfa() : enableMfa();
+}
+
+function enableMfa() {
+  confirmAction({
+    title: 'Activar MFA', description: 'Se pedirá tu contraseña y luego un código de tu aplicación TOTP.',
+    requireReauth: true, confirmLabel: 'Continuar',
+    onConfirm: async () => {
+      const r = await api('/api/mfa/start', { method: 'POST' });
+      openModal('Activar MFA',
+        `<p>Secreto: <code id="mfaSecret">${esc(r.secret)}</code></p><p class="small muted">Añádelo en tu app TOTP (Google Authenticator, Aegis, 1Password…) o usa el URI:<br><code>${esc(r.uri)}</code></p>
+         <label>Código de 6 dígitos<input id="mfaCode" maxlength="6" inputmode="numeric" autocomplete="one-time-code" required></label>
+         <div id="mfaErr" class="small" style="color:#fca5a5"></div>`,
+        `<button class="btn" id="mfaCancel">Cancelar</button><button class="btn primary" id="mfaConfirm">Confirmar</button>`);
+      $('#mfaCancel').onclick = closeModal;
+      $('#mfaConfirm').onclick = async () => {
+        try {
+          const res = await api('/api/mfa/enable', { method: 'POST', body: { code: $('#mfaCode').value } });
+          openModal('Códigos de recuperación',
+            `<p>Guárdalos en un lugar seguro: cada uno sirve una sola vez y no se vuelven a mostrar.</p><pre>${esc(res.recovery_codes.join('\n'))}</pre>`,
+            `<button class="btn primary" id="mfaDone">Hecho</button>`);
+          $('#mfaDone').onclick = () => { closeModal(); loadMe().then(() => loadView('audit', true)); };
+        } catch (e) { $('#mfaErr').textContent = e.message; }
+      };
+    },
+  });
+}
+
+function disableMfa() {
+  openModal('Desactivar MFA',
+    `<p>Escribe tu contraseña y un código vigente (o de recuperación).</p>
+     <label>Contraseña<input id="mfaPass" type="password" required></label>
+     <label>Código<input id="mfaCode" maxlength="10" required></label>
+     <div id="mfaErr" class="small" style="color:#fca5a5"></div>`,
+    `<button class="btn" id="mfaCancel">Cancelar</button><button class="btn danger" id="mfaConfirm">Desactivar</button>`);
+  $('#mfaCancel').onclick = closeModal;
+  $('#mfaConfirm').onclick = async () => {
+    try {
+      await api('/api/mfa/disable', { method: 'POST', body: { password: $('#mfaPass').value, code: $('#mfaCode').value } });
+      closeModal(); toast('MFA desactivado'); loadMe().then(() => loadView('audit', true));
+    } catch (e) { $('#mfaErr').textContent = e.message; }
+  };
 }
 
 /* ---------- Audit ---------- */
@@ -340,6 +391,54 @@ function renderAudit(d) {
   const rows = (d.audit || []).map(a => `<tr ${rowSearch([a.username, a.action, a.target, a.detail, a.result, a.ip].join(' '))}><td class="small muted">${fmtTime(a.ts)}</td><td>${esc(a.username)}</td><td>${esc(a.action)}</td><td>${esc(a.target)}</td><td class="small muted">${esc(a.detail)}</td><td>${esc(a.ip)}</td><td>${a.result === 'ok' ? badge('ok', 'ok') : badge(a.result, 'bad')}</td></tr>`).join('');
   $('#content').innerHTML = `<div class="panel"><div class="panel-head"><h2>Auditoría de acciones administrativas</h2><div class="actions"><button class="btn small" data-export="audit">Exportar CSV</button></div></div>${table(['Fecha', 'Usuario', 'Acción', 'Objetivo', 'Detalle', 'IP', 'Resultado'], rows.split('</tr>').filter(Boolean).map(x => x + '</tr>'), 'Sin actividad')}</div>`;
   $$('#content [data-export]').forEach(b => b.onclick = () => location.href = '/api/export.csv?type=' + encodeURIComponent(b.dataset.export));
+  const mfaOn = !!S.me?.mfa_enabled, mfaAvail = !!S.me?.mfa_available;
+  const sec = `<div class="panel"><div class="panel-head"><h2>Seguridad de la cuenta</h2><span class="small muted">${mfaOn ? 'MFA activo' : 'MFA inactivo'}</span></div>
+    <p class="small muted">${mfaAvail ? '' : 'MFA no disponible: falta la dependencia opcional pyotp en el servidor.'}</p>
+    ${mfaAvail ? `<div class="actions"><button class="btn ${mfaOn ? 'danger' : 'primary'}" id="mfaToggle">${mfaOn ? 'Desactivar MFA' : 'Activar MFA'}</button></div>` : ''}</div>`;
+  $('#content').insertAdjacentHTML('beforeend', sec);
+  const btn = $('#mfaToggle');
+  if (btn) btn.onclick = () => mfaOn ? disableMfa() : enableMfa();
+}
+
+function enableMfa() {
+  confirmAction({
+    title: 'Activar MFA', description: 'Se pedirá tu contraseña y luego un código de tu aplicación TOTP.',
+    requireReauth: true, confirmLabel: 'Continuar',
+    onConfirm: async () => {
+      const r = await api('/api/mfa/start', { method: 'POST' });
+      openModal('Activar MFA',
+        `<p>Secreto: <code id="mfaSecret">${esc(r.secret)}</code></p><p class="small muted">Añádelo en tu app TOTP (Google Authenticator, Aegis, 1Password…) o usa el URI:<br><code>${esc(r.uri)}</code></p>
+         <label>Código de 6 dígitos<input id="mfaCode" maxlength="6" inputmode="numeric" autocomplete="one-time-code" required></label>
+         <div id="mfaErr" class="small" style="color:#fca5a5"></div>`,
+        `<button class="btn" id="mfaCancel">Cancelar</button><button class="btn primary" id="mfaConfirm">Confirmar</button>`);
+      $('#mfaCancel').onclick = closeModal;
+      $('#mfaConfirm').onclick = async () => {
+        try {
+          const res = await api('/api/mfa/enable', { method: 'POST', body: { code: $('#mfaCode').value } });
+          openModal('Códigos de recuperación',
+            `<p>Guárdalos en un lugar seguro: cada uno sirve una sola vez y no se vuelven a mostrar.</p><pre>${esc(res.recovery_codes.join('\n'))}</pre>`,
+            `<button class="btn primary" id="mfaDone">Hecho</button>`);
+          $('#mfaDone').onclick = () => { closeModal(); loadMe().then(() => loadView('audit', true)); };
+        } catch (e) { $('#mfaErr').textContent = e.message; }
+      };
+    },
+  });
+}
+
+function disableMfa() {
+  openModal('Desactivar MFA',
+    `<p>Escribe tu contraseña y un código vigente (o de recuperación).</p>
+     <label>Contraseña<input id="mfaPass" type="password" required></label>
+     <label>Código<input id="mfaCode" maxlength="10" required></label>
+     <div id="mfaErr" class="small" style="color:#fca5a5"></div>`,
+    `<button class="btn" id="mfaCancel">Cancelar</button><button class="btn danger" id="mfaConfirm">Desactivar</button>`);
+  $('#mfaCancel').onclick = closeModal;
+  $('#mfaConfirm').onclick = async () => {
+    try {
+      await api('/api/mfa/disable', { method: 'POST', body: { password: $('#mfaPass').value, code: $('#mfaCode').value } });
+      closeModal(); toast('MFA desactivado'); loadMe().then(() => loadView('audit', true));
+    } catch (e) { $('#mfaErr').textContent = e.message; }
+  };
 }
 
 /* ---------- boot ---------- */

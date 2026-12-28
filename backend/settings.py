@@ -1,12 +1,14 @@
 """OpenNOC configuration: JSON file + environment overrides.
 
-Every host-specific value lives here so the code stays portable. Precedence:
-environment > config file > defaults. A missing config file is not an error.
+Precedence: environment > config file > defaults. A missing config file is not
+an error. Invalid values are rejected at load time; the process exits instead of
+running with a partially understood configuration.
 """
+import ipaddress
 import json
 import os
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 
 DEFAULTS = {
     "data_dir": "/var/lib/open-noc",
@@ -16,6 +18,9 @@ DEFAULTS = {
     "tls_cert": "",
     "tls_key": "",
     "cookie_secure": True,
+    "allow_insecure_http": False,
+    "trusted_proxies": [],
+    "demo": False,
     "agent_socket": "/run/open-noc/agent.sock",
     "agent_group": "open-noc",
     "ufw_backup_root": "/var/backups/open-noc/ufw",
@@ -33,6 +38,7 @@ DEFAULTS = {
     "backup_timers": [],
     "backup_services": [],
     "critical_ports": [22],
+    "allow_mutations": False,
     "disks": {"root": "/"},
     "restic_root": "",
     "backup_dir": "",
@@ -46,12 +52,17 @@ ENV_MAP = {
     "OPENNOC_TLS_CERT": ("tls_cert", str),
     "OPENNOC_TLS_KEY": ("tls_key", str),
     "OPENNOC_COOKIE_SECURE": ("cookie_secure", lambda v: v not in {"0", "false", "no"}),
+    "OPENNOC_ALLOW_INSECURE_HTTP": ("allow_insecure_http", lambda v: v in {"1", "true", "yes"}),
+    "OPENNOC_DEMO": ("demo", lambda v: v in {"1", "true", "yes"}),
     "OPENNOC_AGENT_SOCKET": ("agent_socket", str),
     "OPENNOC_WAN_INTERFACE": ("wan_interface", str),
     "OPENNOC_AP_INTERFACE": ("ap_interface", str),
     "OPENNOC_DOKPLOY_URL": ("dokploy.url", str),
     "OPENNOC_DOKPLOY_KEY_FILE": ("dokploy.key_file", str),
 }
+
+DEMO_MARKER = ".opennoc-demo"
+LOOPBACK = {"127.0.0.1", "::1", "localhost"}
 
 
 def _merge(base, extra):
@@ -72,6 +83,44 @@ def _set_path(cfg, dotted, value):
     node[parts[-1]] = value
 
 
+def _check(cfg, source):
+    def fail(msg):
+        raise SystemExit(f"OpenNOC: configuración inválida ({source}): {msg}")
+
+    if not isinstance(cfg["bind_port"], int) or not 1 <= cfg["bind_port"] <= 65535:
+        fail("bind_port fuera de rango")
+    if not isinstance(cfg["segments"], dict):
+        fail("segments debe ser un objeto {interfaz: etiqueta}")
+    if not isinstance(cfg["disks"], dict):
+        fail("disks debe ser un objeto {etiqueta: ruta}")
+    for key in ("monitored_services", "backup_timers", "backup_services", "critical_ports", "trusted_proxies"):
+        if not isinstance(cfg[key], list):
+            fail(f"{key} debe ser una lista")
+    if not isinstance(cfg["service_actions"], dict):
+        fail("service_actions debe ser un objeto {unidad: [acciones]}")
+    for unit, actions in cfg["service_actions"].items():
+        if not isinstance(actions, list) or not set(actions) <= {"start", "stop", "restart"}:
+            fail(f"service_actions[{unit}] solo admite start/stop/restart")
+    for port in cfg["critical_ports"]:
+        if not isinstance(port, int) or not 1 <= port <= 65535:
+            fail("critical_ports contiene un puerto inválido")
+    for proxy in cfg["trusted_proxies"]:
+        try:
+            ipaddress.ip_network(str(proxy), strict=False)
+        except ValueError:
+            fail(f"trusted_proxies: red inválida {proxy!r}")
+    if not isinstance(cfg["dokploy"], dict):
+        fail("dokploy debe ser un objeto")
+    if not isinstance(cfg["managed_prefix"], str) or not cfg["managed_prefix"].strip():
+        fail("managed_prefix no puede estar vacío")
+    tls = bool(cfg["tls_cert"] and cfg["tls_key"])
+    if not tls and cfg["bind_host"] not in LOOPBACK and not cfg["allow_insecure_http"]:
+        fail("sin TLS el panel sólo puede escuchar en loopback; "
+             "configura tls_cert/tls_key o allow_insecure_http=true de forma explícita")
+    if cfg["demo"] and tls and not cfg["allow_insecure_http"]:
+        pass  # demo over TLS is fine
+
+
 def load():
     cfg = _merge(DEFAULTS, {})
     path = os.environ.get("OPENNOC_CONFIG", os.path.join(cfg["config_dir"], "config.json"))
@@ -87,6 +136,7 @@ def load():
     for env, (target, convert) in ENV_MAP.items():
         if env in os.environ:
             _set_path(cfg, target, convert(os.environ[env]))
+    _check(cfg, path)
     return cfg
 
 

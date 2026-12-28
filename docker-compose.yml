@@ -1,14 +1,18 @@
 services:
   opennoc:
     build: .
-    image: opennoc:1.0.0
+    image: opennoc:1.1.0
     container_name: opennoc
     restart: unless-stopped
     ports:
       - "127.0.0.1:8088:8088"
     environment:
-      OPENNOC_ADMIN_PASSWORD: ${OPENNOC_ADMIN_PASSWORD:-}
+      # DEMO explícito: sin agente, sin Dokploy, sin métricas del host.
+      OPENNOC_DEMO: "1"
+      # HTTP local explícito (el compose publica solo en loopback).
+      OPENNOC_ALLOW_INSECURE_HTTP: "1"
       OPENNOC_COOKIE_SECURE: "0"
+      OPENNOC_ADMIN_PASSWORD: ${OPENNOC_ADMIN_PASSWORD:-}
     volumes:
       - opennoc-data:/data
     tmpfs:

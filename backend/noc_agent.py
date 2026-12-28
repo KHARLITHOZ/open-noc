@@ -11,9 +11,11 @@ import json
 import os
 import re
 import shutil
+import socket
 import socketserver
+import struct
 import subprocess
-import sys
+import tempfile
 import time
 
 from settings import CFG
@@ -22,6 +24,9 @@ SOCKET_PATH = CFG["agent_socket"]
 UFW_BACKUP_ROOT = CFG["ufw_backup_root"]
 MAX_REQUEST = 65536
 MANAGED_PREFIX = CFG["managed_prefix"]
+ALLOW_MUTATIONS = bool(CFG["allow_mutations"])
+MUTATING_OPS = {"ufw_apply_rule", "service_action", "backup_run"}
+AGENT_GID = 0
 
 
 def _unit(service):
@@ -40,6 +45,16 @@ DNS_ALLOWED = re.compile(
     r"listen-address|interface|no-dhcp-interface|dhcp-range|dhcp-option|dhcp-host|"
     r"dhcp-authoritative|expand-hosts|local|rev-server|log-queries)(=|\s|$)"
 )
+
+
+def _peer_ok(sock):
+    """Only root or a process whose primary group is the agent group may call us."""
+    try:
+        raw = sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        _pid, uid, gid = struct.unpack("3i", raw)
+    except (AttributeError, OSError):
+        return False
+    return uid == 0 or gid == AGENT_GID
 
 
 def _run(args, timeout=20, input_data=None):
@@ -296,9 +311,9 @@ def op_dns_validate(payload):
         if not DNS_ALLOWED.match(line):
             raise ValueError("directiva DNS no permitida: " + line[:40])
         lines.append(line)
-    tmp = f"/tmp/open-noc-dns-{os.getpid()}.conf"
+    fd, tmp = tempfile.mkstemp(prefix="opennoc-dns-", suffix=".conf")
     try:
-        with open(tmp, "w", encoding="utf-8") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
             fh.write("\n".join(lines) + "\n")
         p = _run(["dnsmasq", "--test", "--conf-file=" + tmp], timeout=8)
         return {"ok": p["rc"] == 0, "rc": p["rc"], "output": (p["stdout"] + p["stderr"])[-2000:], "line_count": len(lines)}
@@ -327,6 +342,12 @@ OPS = {
 
 class Handler(socketserver.StreamRequestHandler):
     def handle(self):
+        if not _peer_ok(self.request):
+            try:
+                self.wfile.write(b'{"ok":false,"error":"cliente no autorizado"}\n')
+            except OSError:
+                pass
+            return
         raw = self.rfile.readline(MAX_REQUEST + 1)
         if not raw or len(raw) > MAX_REQUEST:
             self.wfile.write('{"ok":false,"error":"petición demasiado grande"}\n'.encode("utf-8"))
@@ -336,6 +357,8 @@ class Handler(socketserver.StreamRequestHandler):
             op = req.get("op")
             if op not in OPS:
                 raise ValueError("operación no permitida")
+            if op in MUTATING_OPS and not ALLOW_MUTATIONS:
+                raise ValueError("mutaciones deshabilitadas: activa allow_mutations en la configuración")
             result = OPS[op](req.get("payload") or {})
             resp = {"ok": True, "result": result}
         except Exception as exc:

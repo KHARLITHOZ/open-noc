@@ -1,0 +1,3 @@
+# Dependencia opcional: MFA TOTP.
+# Sin este archivo instalado, OpenNOC funciona igual y MFA queda deshabilitado.
+pyotp>=2.9,<3

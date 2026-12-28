@@ -13,6 +13,10 @@ Plantilla completa: [`config/open-noc.example.json`](../config/open-noc.example.
 | `bind_port` | int | `8088` | puerto |
 | `tls_cert` / `tls_key` | str | vacío | activa HTTPS si ambos tienen valor |
 | `cookie_secure` | bool | `true` | marca `Secure` en cookies; desactivar solo en HTTP local |
+| `allow_insecure_http` | bool | `false` | permite HTTP fuera de loopback; obligatorio explicarlo |
+| `trusted_proxies` | list | `[]` | redes que pueden enviar `X-Forwarded-For` |
+| `demo` | bool | `false` | modo DEMO: sin agente, sin Dokploy, sin host |
+| `allow_mutations` | bool | `false` | habilita UFW/systemd/respaldos en el agente |
 | `agent_socket` | str | `/run/open-noc/agent.sock` | socket del agente |
 | `agent_group` | str | `open-noc` | grupo con acceso al socket |
 | `ufw_backup_root` | str | `/var/backups/open-noc/ufw` | copias previas de UFW |
@@ -46,8 +50,10 @@ Plantilla completa: [`config/open-noc.example.json`](../config/open-noc.example.
 
 ## Allowlist del agente
 
-`service_actions` y `backup_services` están **vacías por defecto**: el panel es de solo
-lectura hasta que autorices acciones concretas. Cada entrada debe ser explícita:
+`service_actions` y `backup_services` están **vacías por defecto**, y además
+`allow_mutations` es `false`: ninguna acción de UFW, systemd o respaldo se ejecuta
+hasta que actives explícitamente ambas cosas. La allowlist de servicios por sí sola
+no abre el firewall. Cada entrada debe ser explícita:
 
 ```json
 "service_actions": { "dnsmasq": ["restart"] },

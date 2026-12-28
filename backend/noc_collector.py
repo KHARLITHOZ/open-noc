@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """OpenNOC collector: read-only local inventory and health."""
 import argparse
-import datetime as dt
 import json
 import os
 import re

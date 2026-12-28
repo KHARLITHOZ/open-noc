@@ -5,12 +5,14 @@ DATA="${OPENNOC_DATA_DIR:-/data}"
 cd /app
 
 if [ ! -f "$DATA/inventory.db" ]; then
+  PASSFILE="$DATA/.admin-password"
   if [ -z "${OPENNOC_ADMIN_PASSWORD:-}" ]; then
     OPENNOC_ADMIN_PASSWORD="$(python3 -c 'import secrets;print(secrets.token_urlsafe(18))')"
-    echo "OpenNOC: contraseña inicial generada para el usuario admin: $OPENNOC_ADMIN_PASSWORD"
-    echo "OpenNOC: guárdala y cámbiala con: python3 noc_server.py --create-user admin"
+    (umask 077; printf '%s\n' "$OPENNOC_ADMIN_PASSWORD" > "$PASSFILE")
+    echo "OpenNOC: contraseña inicial generada en $PASSFILE (0600). Cámbiala tras el primer acceso."
   fi
-  python3 demo_seed.py --data-dir "$DATA" --admin-password "$OPENNOC_ADMIN_PASSWORD"
+  export OPENNOC_ADMIN_PASSWORD
+  python3 demo_seed.py --data-dir "$DATA"
 fi
 
 exec python3 noc_server.py --db "$DATA/inventory.db" --state "$DATA/state.json"

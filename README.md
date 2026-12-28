@@ -14,7 +14,8 @@ Sin dependencias externas de frontend, sin servicios en la nube y sin telemetrí
 - Gestor de firewall UFW por propuestas con reautenticación y copia previa.
 - Supervisor de servicios y de respaldos (systemd) mediante agente con allowlist.
 - Integración **opcional** con Dokploy (API de solo lectura) y Docker.
-- Modo DEMO con datos ficticios, sin tocar el host.
+- MFA TOTP opcional con códigos de recuperación de un solo uso.
+- Modo DEMO aislado: sin agent, sin Dokploy y sin lecturas del host.
 
 ## Capturas (modo DEMO)
 
@@ -32,9 +33,9 @@ Sin dependencias externas de frontend, sin servicios en la nube y sin telemetrí
 
 ```bash
 cd backend
-python3 demo_seed.py --data-dir /tmp/open-noc-demo --admin-password 'cambia-esta-clave'
-OPENNOC_COOKIE_SECURE=0 python3 noc_server.py \
-  --db /tmp/open-noc-demo/inventory.db --state /tmp/open-noc-demo/state.json
+OPENNOC_ADMIN_PASSWORD='cambia-esta-clave' python3 demo_seed.py --data-dir /tmp/open-noc-demo
+OPENNOC_DEMO=1 OPENNOC_ALLOW_INSECURE_HTTP=1 OPENNOC_COOKIE_SECURE=0 \
+  python3 noc_server.py --db /tmp/open-noc-demo/inventory.db --state /tmp/open-noc-demo/state.json
 ```
 
 Abre `http://127.0.0.1:8088`, entra con `admin` y la contraseña que elegiste.
@@ -71,11 +72,14 @@ Después ajusta `config.json`, instala las unidades de `config/systemd/` y habil
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Componentes, flujo de datos y modelo de seguridad |
 | [docs/DEMO.md](docs/DEMO.md) | Modo demostración |
 | [docs/DOKPLOY.md](docs/DOKPLOY.md) | Despliegue opcional con Dokploy |
+| [docs/MFA.md](docs/MFA.md) | Verificación en dos pasos |
+| [docs/SECURITY_REVIEW.md](docs/SECURITY_REVIEW.md) | Revisión de seguridad y resultados |
 | [SECURITY.md](SECURITY.md) | Política de seguridad y reporte de vulnerabilidades |
 
 ## Seguridad
 
 - Autenticación con scrypt, sesiones con token hasheado, CSRF y RBAC (`viewer`/`operator`/`admin`).
+- MFA TOTP opcional; TLS obligatorio fuera de loopback salvo permiso explícito.
 - Reautenticación obligatoria para acciones destructivas (firewall, servicios, respaldos).
 - El agente privilegiado no acepta comandos libres: solo una allowlist por configuración.
 - Secretos por entorno o archivos con permisos restringidos; nunca en el repositorio.

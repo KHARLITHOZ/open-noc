@@ -8,11 +8,11 @@ only accepts a fixed allowlist.
 import argparse
 import base64
 import csv
-import datetime as dt
 import hashlib
 import hmac
 import html
 import io
+import ipaddress
 import json
 import os
 import re
@@ -28,15 +28,22 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import mfa
 import noc_agent
 import noc_collector
-from settings import CFG, VERSION
+from settings import CFG, DEMO_MARKER, VERSION
 
 APP_VERSION = VERSION
 ROLE_ORDER = {"viewer": 1, "operator": 2, "admin": 3}
 CATEGORIES = {"personal", "iot", "invitado", "infraestructura", "unknown", "blocked", "pending"}
 AGENT_SOCKET = CFG["agent_socket"]
 DOKPLOY = CFG["dokploy"]
+TRUSTED_PROXIES = [ipaddress.ip_network(str(p), strict=False) for p in CFG["trusted_proxies"]]
+DEMO = bool(CFG["demo"])
+DEMO_BLOCKED_POSTS = {
+    "/api/firewall/apply", "/api/firewall/delete", "/api/service/action",
+    "/api/backup/run", "/api/dns/proposal",
+}
 def cookie_flags():
     return "; Secure" if CFG["cookie_secure"] else ""
 MAX_BODY = 1024 * 1024
@@ -69,6 +76,31 @@ class ApiError(Exception):
 
 def login_page(error="", csrf=""):
     return LOGIN_HTML.replace("{error}", error).replace("{csrf}", csrf)
+
+
+MFA_HTML = """<!doctype html><html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>OpenNOC — Verificación</title>
+<style>
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:grid;place-items:center;background:#08111f;color:#e2e8f0;font:15px/1.45 system-ui,sans-serif}
+form{width:min(380px,calc(100vw - 32px));background:#101c2d;border:1px solid #263850;border-radius:14px;padding:24px;box-shadow:0 20px 60px #0008}
+h1{font-size:1.35rem;margin:0 0 4px}p{color:#94a3b8;margin:0 0 20px;font-size:.9rem}label{display:block;font-size:.82rem;color:#94a3b8;margin:12px 0 5px}
+input{width:100%;padding:10px 11px;border-radius:8px;border:1px solid #334155;background:#0b1625;color:#e2e8f0;font:inherit;letter-spacing:.2em;text-align:center}
+button{width:100%;margin-top:18px;padding:11px;border:0;border-radius:8px;background:#0ea5e9;color:#03111d;font-weight:700;cursor:pointer}
+.err{background:#3b1720;border:1px solid #7f1d1d;color:#fecaca;border-radius:8px;padding:8px 10px;margin-bottom:10px;font-size:.86rem}
+</style></head><body><form method="post" action="/login">
+<h1>Verificación en dos pasos</h1><p>Introduce el código de tu aplicación TOTP.</p>{error}
+<input type="hidden" name="stage" value="totp">
+<input name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required autofocus>
+<button type="submit">Verificar</button></form></body></html>"""
+
+RECOVERY_HTML = MFA_HTML.replace('name="stage" value="totp"', 'name="stage" value="recovery"') \
+    .replace("Introduce el código de tu aplicación TOTP.", "Introduce un código de recuperación (se consume al usarlo).") \
+    .replace('inputmode="numeric" autocomplete="one-time-code" maxlength="10"',
+             'autocomplete="off" maxlength="32" style="letter-spacing:.05em"')
+
+
+def mfa_page(error="", recovery=False):
+    return (RECOVERY_HTML if recovery else MFA_HTML).replace("{error}", error)
 
 
 # ----------------------------- database / auth -----------------------------
@@ -133,6 +165,21 @@ def init_db(conn):
         acknowledged_by TEXT, acknowledged_at INTEGER, note TEXT NOT NULL DEFAULT ''
     );
     """)
+    conn.executescript("""
+    CREATE TABLE IF NOT EXISTS mfa_pending (
+        token_hash TEXT PRIMARY KEY, username TEXT NOT NULL, created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE TABLE IF NOT EXISTS mfa_recovery (
+        username TEXT NOT NULL, code_hash TEXT PRIMARY KEY, used_at INTEGER
+    );
+    """)
+    user_cols = {r["name"] for r in conn.execute("PRAGMA table_info(users)").fetchall()}
+    for col, ddl in [("totp_secret", "TEXT NOT NULL DEFAULT ''"),
+                     ("totp_enabled", "INTEGER NOT NULL DEFAULT 0"),
+                     ("totp_last_counter", "INTEGER NOT NULL DEFAULT 0")]:
+        if col not in user_cols:
+            conn.execute(f"ALTER TABLE users ADD COLUMN {col} {ddl}")
     alerts_cols = {r["name"] for r in conn.execute("PRAGMA table_info(alerts)").fetchall()}
     for col, ddl in [("acknowledged_by", "TEXT"), ("acknowledged_at", "INTEGER"), ("note", "TEXT NOT NULL DEFAULT ''")]:
         if col not in alerts_cols:
@@ -209,6 +256,52 @@ class AuthManager:
         finally:
             c.close()
 
+    def create_pending(self, username):
+        token = secrets.token_urlsafe(32)
+        now = int(time.time())
+        c = self.conn()
+        try:
+            c.execute("DELETE FROM mfa_pending WHERE expires_at < ?", (now,))
+            c.execute("INSERT INTO mfa_pending(token_hash,username,created_at,expires_at,attempts) VALUES(?,?,?,?,0)",
+                      (hashlib.sha256(token.encode()).hexdigest(), username, now, now + REAUTH_TTL))
+            c.commit()
+        finally:
+            c.close()
+        return token
+
+    def get_pending(self, token):
+        if not token:
+            return None
+        row = None
+        c = self.conn()
+        try:
+            row = c.execute("SELECT * FROM mfa_pending WHERE token_hash=? AND expires_at>?",
+                            (hashlib.sha256(token.encode()).hexdigest(), int(time.time()))).fetchone()
+        finally:
+            c.close()
+        return dict(row) if row else None
+
+    def bump_pending(self, token):
+        c = self.conn()
+        try:
+            h = hashlib.sha256(token.encode()).hexdigest()
+            c.execute("UPDATE mfa_pending SET attempts=attempts+1 WHERE token_hash=?", (h,))
+            c.execute("DELETE FROM mfa_pending WHERE token_hash=? AND attempts>=5", (h,))
+            c.commit()
+        finally:
+            c.close()
+
+    def drop_pending(self, token):
+        if not token:
+            return
+        c = self.conn()
+        try:
+            c.execute("DELETE FROM mfa_pending WHERE token_hash=?",
+                      (hashlib.sha256(token.encode()).hexdigest(),))
+            c.commit()
+        finally:
+            c.close()
+
     def set_reauth(self, token):
         h = hashlib.sha256(token.encode()).hexdigest()
         c = self.conn()
@@ -237,6 +330,8 @@ def read_state(state_path):
 
 
 def agent_call(op, payload=None, timeout=40):
+    if DEMO:
+        raise ApiError(403, "Acción no disponible en modo DEMO", "demo")
     msg = (json.dumps({"op": op, "payload": payload or {}}) + "\n").encode("utf-8")
     try:
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -265,7 +360,7 @@ def row_dicts(rows):
 
 
 def dokploy_get(path):
-    if not DOKPLOY.get("enabled"):
+    if DEMO or not DOKPLOY.get("enabled"):
         return {"__error__": "disabled"}
     try:
         with open(DOKPLOY["key_file"], encoding="utf-8") as fh:
@@ -337,6 +432,11 @@ class App:
     def __init__(self, db_path, state_path):
         self.db_path = db_path
         self.state_path = state_path
+        self.demo = DEMO
+        if self.demo:
+            marker = os.path.join(os.path.dirname(os.path.abspath(db_path)), DEMO_MARKER)
+            if not os.path.exists(marker):
+                raise SystemExit("modo DEMO exige un directorio marcado; genera los datos con demo_seed.py")
         self.auth = AuthManager(db_path)
         self.web_dir = WEB_DIR
 
@@ -346,11 +446,19 @@ class App:
         return c
 
 
-def client_ip(headers, fallback):
+def _is_trusted(peer):
+    try:
+        addr = ipaddress.ip_address(peer)
+    except ValueError:
+        return False
+    return any(addr in net for net in TRUSTED_PROXIES)
+
+
+def client_ip(headers, peer):
     forwarded = headers.get("X-Forwarded-For")
-    if forwarded:
+    if forwarded and _is_trusted(peer):
         return forwarded.split(",")[0].strip()[:80]
-    return fallback[:80]
+    return peer[:80]
 
 
 def make_handler(app):
@@ -464,7 +572,6 @@ def make_handler(app):
         def route_get(self):
             path = urlparse(self.path).path
             qs = parse_qs(urlparse(self.path).query)
-            ip = client_ip(self.headers, self.client_address[0])
             if path == "/healthz":
                 return self.send_raw(200, "text/plain; charset=utf-8", "ok\n")
             if path == "/favicon.ico":
@@ -481,8 +588,15 @@ def make_handler(app):
 
             if path == "/api/me":
                 sess, token = self.require()
+                c = app.conn()
+                try:
+                    row = c.execute("SELECT totp_enabled FROM users WHERE username=?", (sess["username"],)).fetchone()
+                finally:
+                    c.close()
                 return self.send_json(200, {"username": sess["username"], "role": sess["role"],
-                                            "csrf": sess["csrf"], "reauth_until": sess["reauth_until"]})
+                                            "csrf": sess["csrf"], "reauth_until": sess["reauth_until"],
+                                            "mfa_enabled": bool(row and row["totp_enabled"]),
+                                            "mfa_available": mfa.available()})
             if path == "/api/dashboard":
                 self.require()
                 return self.api_dashboard()
@@ -538,6 +652,8 @@ def make_handler(app):
             ip = client_ip(self.headers, self.client_address[0])
             if path == "/login":
                 return self.handle_login(ip)
+            if DEMO and path in DEMO_BLOCKED_POSTS:
+                return self.send_error_json(403, "Acción no disponible en modo DEMO", "demo")
             if path == "/api/logout":
                 sess, token = self.require()
                 self.require_csrf(sess)
@@ -565,6 +681,15 @@ def make_handler(app):
                     audit(c, sess["username"], "reauth", ip=ip)
                     c.commit()
                     return self.send_json(200, {"ok": True, "reauth_for": REAUTH_TTL})
+                if path == "/api/mfa/start":
+                    self.require_reauth(sess, token)
+                    return self.api_mfa_start(c, sess, ip)
+                if path == "/api/mfa/enable":
+                    self.require_reauth(sess, token)
+                    return self.api_mfa_enable(c, sess, ip)
+                if path == "/api/mfa/disable":
+                    self.require_reauth(sess, token)
+                    return self.api_mfa_disable(c, sess, ip)
                 if path == "/api/device/update":
                     return self.api_device_update(c, sess, ip)
                 if path == "/api/soc/alert/ack":
@@ -611,6 +736,10 @@ def make_handler(app):
             if app.auth.rate_limited(ip):
                 return self.send_raw(429, "text/html; charset=utf-8", login_page("<div class='err'>Demasiados intentos. Espera unos minutos.</div>", ""))
             form = parse_qs(self.read_body(8192).decode("utf-8", "replace"))
+            stage = form.get("stage", ["password"])[0]
+            if stage in {"totp", "recovery"}:
+                return self.finish_mfa(form, ip, stage)
+
             csrf_form = form.get("csrf", [""])[0]
             csrf_cookie = self.cookies().get("noc_login_csrf", "")
             username = (form.get("username", [""])[0] or "").strip()
@@ -628,14 +757,72 @@ def make_handler(app):
                     token = secrets.token_urlsafe(24)
                     return self.send_raw(401, "text/html; charset=utf-8", login_page("<div class='err'>Usuario o contraseña incorrectos.</div>", token),
                                          [("Set-Cookie", f"noc_login_csrf={token}; Path=/; HttpOnly{cookie_flags()}; SameSite=Strict; Max-Age=300")])
+                role = row["role"]
+                if row["totp_enabled"] and mfa.available():
+                    pending = app.auth.create_pending(username)
+                    app.auth.login_ok(ip)
+                    audit(c, username, "login", detail="password ok; TOTP pendiente", ip=ip, result="ok")
+                    c.commit()
+                    return self.send_raw(200, "text/html; charset=utf-8", mfa_page(),
+                                         [("Set-Cookie", f"noc_mfa={pending}; Path=/; HttpOnly{cookie_flags()}; SameSite=Strict; Max-Age=300")])
                 app.auth.login_ok(ip)
-                token, csrf = app.auth.create_session(username, row["role"], ip)
-                audit(c, username, "login", detail=f"role={row['role']}", ip=ip)
+                audit(c, username, "login", detail=f"role={role}", ip=ip)
                 c.commit()
             finally:
                 c.close()
+            return self.start_session(username, role, ip)
+
+        def start_session(self, username, role, ip, extra_cookies=()):
+            token, _csrf = app.auth.create_session(username, role, ip)
             cookie = f"noc_session={token}; Path=/; HttpOnly{cookie_flags()}; SameSite=Strict; Max-Age={SESSION_TTL}"
-            return self.send_raw(303, "text/plain; charset=utf-8", "", [("Location", "/"), ("Set-Cookie", cookie)])
+            return self.send_raw(303, "text/plain; charset=utf-8", "",
+                                 [("Location", "/"), ("Set-Cookie", cookie)] + list(extra_cookies))
+
+        def finish_mfa(self, form, ip, stage):
+            pending_token = self.cookies().get("noc_mfa", "")
+            pending = app.auth.get_pending(pending_token)
+            if not pending:
+                return self.send_raw(401, "text/html; charset=utf-8",
+                                     mfa_page("<div class='err'>Verificación expirada. Vuelve a iniciar sesión.</div>"),
+                                     [("Set-Cookie", f"noc_mfa=; Path=/; HttpOnly{cookie_flags()}; SameSite=Strict; Max-Age=0")])
+            if app.auth.rate_limited(ip):
+                return self.send_raw(429, "text/html; charset=utf-8", mfa_page("<div class='err'>Demasiados intentos. Espera unos minutos.</div>"))
+            code = form.get("code", [""])[0]
+            username = pending["username"]
+            c = app.conn()
+            try:
+                row = c.execute("SELECT * FROM users WHERE username=?", (username,)).fetchone()
+                ok = False
+                if row and row["totp_enabled"]:
+                    if stage == "totp":
+                        ok, counter = mfa.verify(row["totp_secret"], code, row["totp_last_counter"])
+                        if ok:
+                            c.execute("UPDATE users SET totp_last_counter=? WHERE username=?", (counter, username))
+                    else:
+                        code_hash = mfa.hash_code(code)
+                        row2 = c.execute("SELECT code_hash FROM mfa_recovery WHERE username=? AND code_hash=? AND used_at IS NULL",
+                                         (username, code_hash)).fetchone()
+                        if row2:
+                            c.execute("UPDATE mfa_recovery SET used_at=? WHERE code_hash=?", (int(time.time()), code_hash))
+                            ok = True
+                pending_hash = hashlib.sha256(pending_token.encode()).hexdigest()
+                if not ok:
+                    app.auth.login_fail(ip)
+                    c.execute("UPDATE mfa_pending SET attempts=attempts+1 WHERE token_hash=?", (pending_hash,))
+                    c.execute("DELETE FROM mfa_pending WHERE token_hash=? AND attempts>=5", (pending_hash,))
+                    audit(c, username, "login", detail=f"segundo factor inválido ({stage})", ip=ip, result="denied")
+                    c.commit()
+                    return self.send_raw(401, "text/html; charset=utf-8",
+                                         mfa_page("<div class='err'>Código incorrecto.</div>", recovery=(stage == "recovery")))
+                app.auth.login_ok(ip)
+                c.execute("DELETE FROM mfa_pending WHERE token_hash=?", (pending_hash,))
+                audit(c, username, "login", detail=f"role={row['role']} mfa={stage}", ip=ip)
+                c.commit()
+                role = row["role"]
+            finally:
+                c.close()
+            return self.start_session(username, role, ip,
+                                      [("Set-Cookie", f"noc_mfa=; Path=/; HttpOnly{cookie_flags()}; SameSite=Strict; Max-Age=0")])
 
         # ---------- API data ----------
         def api_dashboard(self):
@@ -655,7 +842,7 @@ def make_handler(app):
                                         "observations": obs, "recommendations": recommendations(state)})
 
         def api_devices(self):
-            state = read_state(app.state_path)
+            read_state(app.state_path)  # 503 explícito si el colector no ha corrido
             c = app.conn()
             try:
                 known = row_dicts(c.execute("SELECT k.*, COALESCE(d.online,0) online, d.last_seen, d.last_ip, d.last_segment, d.first_seen, d.last_iface FROM known_devices k LEFT JOIN devices d ON d.mac=k.mac ORDER BY k.name COLLATE NOCASE").fetchall())
@@ -676,11 +863,13 @@ def make_handler(app):
                 dns_props = row_dicts(c.execute("SELECT * FROM dns_proposals ORDER BY id DESC LIMIT 50").fetchall())
             finally:
                 c.close()
-            try:
-                with open(CFG["dns_conf"], encoding="utf-8") as fh:
-                    dns_conf = fh.read()
-            except OSError:
-                dns_conf = ""
+            dns_conf = ""
+            if not DEMO:
+                try:
+                    with open(CFG["dns_conf"], encoding="utf-8") as fh:
+                        dns_conf = fh.read()
+                except OSError:
+                    dns_conf = ""
             return self.send_json(200, {"state": state, "reservations": reservations, "ap_leases": leases,
                                         "metrics": metrics, "dns_config": dns_conf, "dns_proposals": dns_props})
 
@@ -765,6 +954,64 @@ def make_handler(app):
             return self.send_json(200, {"state": state, "alerts": alerts, "audit": audit_rows,
                                         "firewall_logs": fw_logs, "auth_events": auth_events,
                                         "updates": updates, "recommendations": recommendations(state)})
+
+        # ---------- MFA ----------
+        def api_mfa_start(self, c, sess, ip):
+            if ROLE_ORDER[sess["role"]] < ROLE_ORDER["admin"]:
+                raise ApiError(403, "Permiso insuficiente", "forbidden")
+            if not mfa.available():
+                raise ApiError(503, "MFA no disponible: instala la dependencia opcional pyotp", "mfa_unavailable")
+            secret = mfa.new_secret()
+            c.execute("UPDATE users SET totp_secret=?, totp_enabled=0, totp_last_counter=0 WHERE username=?",
+                      (secret, sess["username"]))
+            audit(c, sess["username"], "mfa_start", ip=ip)
+            c.commit()
+            return self.send_json(200, {"secret": secret, "uri": mfa.provisioning_uri(secret, sess["username"])})
+
+        def api_mfa_enable(self, c, sess, ip):
+            if ROLE_ORDER[sess["role"]] < ROLE_ORDER["admin"]:
+                raise ApiError(403, "Permiso insuficiente", "forbidden")
+            if not mfa.available():
+                raise ApiError(503, "MFA no disponible: instala la dependencia opcional pyotp", "mfa_unavailable")
+            d = self.read_json()
+            row = c.execute("SELECT totp_secret FROM users WHERE username=?", (sess["username"],)).fetchone()
+            if not row or not row["totp_secret"]:
+                raise ApiError(400, "Inicia primero el alta de MFA", "mfa_not_started")
+            ok, counter = mfa.verify(row["totp_secret"], str(d.get("code", "")), 0)
+            if not ok:
+                audit(c, sess["username"], "mfa_enable", detail="código inválido", ip=ip, result="denied")
+                c.commit()
+                raise ApiError(400, "Código incorrecto", "bad_code")
+            codes = mfa.new_recovery_codes()
+            c.execute("DELETE FROM mfa_recovery WHERE username=?", (sess["username"],))
+            for code in codes:
+                c.execute("INSERT INTO mfa_recovery(username,code_hash) VALUES(?,?)",
+                          (sess["username"], mfa.hash_code(code)))
+            c.execute("UPDATE users SET totp_enabled=1, totp_last_counter=? WHERE username=?", (counter, sess["username"]))
+            audit(c, sess["username"], "mfa_enable", ip=ip)
+            c.commit()
+            return self.send_json(200, {"ok": True, "recovery_codes": codes})
+
+        def api_mfa_disable(self, c, sess, ip):
+            if ROLE_ORDER[sess["role"]] < ROLE_ORDER["admin"]:
+                raise ApiError(403, "Permiso insuficiente", "forbidden")
+            d = self.read_json()
+            row = c.execute("SELECT * FROM users WHERE username=?", (sess["username"],)).fetchone()
+            if not row or not verify_password(str(d.get("password", "")), row["password_hash"]):
+                audit(c, sess["username"], "mfa_disable", detail="contraseña incorrecta", ip=ip, result="denied")
+                c.commit()
+                raise ApiError(401, "Contraseña incorrecta", "bad_password")
+            ok = False
+            if mfa.available() and row["totp_secret"]:
+                ok, _ = mfa.verify(row["totp_secret"], str(d.get("code", "")), row["totp_last_counter"])
+            if not ok:
+                raise ApiError(400, "Código incorrecto", "bad_code")
+            c.execute("UPDATE users SET totp_enabled=0, totp_secret='', totp_last_counter=0 WHERE username=?",
+                      (sess["username"],))
+            c.execute("DELETE FROM mfa_recovery WHERE username=?", (sess["username"],))
+            audit(c, sess["username"], "mfa_disable", ip=ip)
+            c.commit()
+            return self.send_json(200, {"ok": True})
 
         # ---------- admin write APIs ----------
         def api_device_update(self, c, sess, ip):

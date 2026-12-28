@@ -14,7 +14,8 @@ No frontend dependencies, no cloud services, no telemetry.
 - UFW firewall manager through proposals, reauthentication and pre-change backups.
 - Service and backup supervision through an allowlisted systemd agent.
 - **Optional** Dokploy (read-only API) and Docker integration.
-- DEMO mode with synthetic data that never touches the host.
+- Optional TOTP MFA with single-use recovery codes.
+- Isolated DEMO mode: no agent, no Dokploy, no host reads.
 
 ## Screenshots (DEMO mode)
 
@@ -32,9 +33,9 @@ No frontend dependencies, no cloud services, no telemetry.
 
 ```bash
 cd backend
-python3 demo_seed.py --data-dir /tmp/open-noc-demo --admin-password 'change-this-password'
-OPENNOC_COOKIE_SECURE=0 python3 noc_server.py \
-  --db /tmp/open-noc-demo/inventory.db --state /tmp/open-noc-demo/state.json
+OPENNOC_ADMIN_PASSWORD='change-this-password' python3 demo_seed.py --data-dir /tmp/open-noc-demo
+OPENNOC_DEMO=1 OPENNOC_ALLOW_INSECURE_HTTP=1 OPENNOC_COOKIE_SECURE=0 \
+  python3 noc_server.py --db /tmp/open-noc-demo/inventory.db --state /tmp/open-noc-demo/state.json
 ```
 
 Open `http://127.0.0.1:8088` and sign in as `admin`.
@@ -55,8 +56,9 @@ user with `--create-user` (password read from stdin) and enable the units in
 
 ## Security model
 
-scrypt password hashing, hashed session tokens, CSRF protection, RBAC and mandatory
-reauthentication for destructive actions. The privileged agent accepts only a fixed
+scrypt password hashing, hashed session tokens, CSRF protection, RBAC, optional TOTP
+MFA and mandatory reauthentication for destructive actions. TLS is required outside
+loopback unless explicitly allowed. The privileged agent accepts only a fixed
 allowlist configured by you. The server binds to `127.0.0.1` by default; put it behind
 TLS and a private network before exposing it.
 

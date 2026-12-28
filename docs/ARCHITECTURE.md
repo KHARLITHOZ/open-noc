@@ -35,12 +35,17 @@
 ## Modelo de seguridad
 
 - Contraseñas con scrypt (`n=16384, r=8, p=1`), sal aleatoria por usuario.
+- MFA TOTP opcional (pyotp, MIT) con anti-repetición por contador y códigos de
+  recuperación de un solo uso almacenados como SHA-256.
 - Sesiones: token aleatorio de 32 bytes; en base de datos solo su SHA-256.
 - CSRF por formulario y por cabecera `X-CSRF-Token`; cookies `HttpOnly` + `SameSite=Strict`.
 - Rate limit de login (6 fallos / 5 min por IP).
 - RBAC `viewer < operator < admin`; reautenticación de 300 s para firewall, servicios y respaldos.
 - El agente no expone shell: 12 operaciones fijas, validación de entrada y comentario
   de regla con prefijo configurable para no tocar reglas ajenas.
+- El agente valida el cliente por `SO_PEERCRED` (root o grupo del agente) y todas las
+  mutaciones requieren `allow_mutations: true`.
+- El modo DEMO no abre sockets, no lee el host y rechaza acciones privilegiadas.
 - Redacción: los errores del agente se devuelven truncados; los secretos nunca se
   registran ni se sirven por la API.
 
@@ -49,4 +54,5 @@
 - El agente depende de systemd y UFW: en otras plataformas el panel queda en solo lectura.
 - La supervisión de ancho de banda por dispositivo requiere mirroring o hardware externo.
 - El modo Docker sirve el conjunto DEMO; no ejecuta acciones privilegiadas.
-- No hay MFA; se recomienda exponer solo en una red privada (VPN/WireGuard/Tailscale).
+- MFA es opcional: sin pyotp el panel queda solo con contraseña.
+- Fuera de loopback se exige TLS salvo `allow_insecure_http` explícito.

@@ -12,8 +12,8 @@ import sqlite3
 import sys
 import time
 
-import noc_collector
 import noc_server
+from settings import DEMO_MARKER
 
 
 def _device(mac, name, vendor, category, authorized, ip, segment="LAN", online=1):
@@ -124,30 +124,54 @@ def seed(db_path, state_path):
     os.replace(tmp, state_path)
 
 
+def _set_admin(db, password):
+    if len(password) < 12:
+        print("La contraseña debe tener al menos 12 caracteres", file=sys.stderr)
+        return 2
+    conn = noc_server.db_connect(db)
+    noc_server.init_db(conn)
+    conn.execute("INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?) "
+                 "ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,role=excluded.role",
+                 ("admin", noc_server.hash_password(password), "admin", int(time.time())))
+    conn.commit()
+    conn.close()
+    return 0
+
+
 def main():
     p = argparse.ArgumentParser(description="Genera datos DEMO ficticios para OpenNOC")
     p.add_argument("--data-dir", default=os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data"))
-    p.add_argument("--force", action="store_true", help="sobrescribe un inventario existente")
-    p.add_argument("--admin-password", default="", help="crea/actualiza el usuario admin (mín. 12 caracteres)")
+    p.add_argument("--force", action="store_true", help="regenera datos DEMO ya marcados")
+    p.add_argument("--with-admin", action="store_true", help="crea el usuario admin leyendo la contraseña por stdin")
     args = p.parse_args()
     db = os.path.join(args.data_dir, "inventory.db")
     state = os.path.join(args.data_dir, "state.json")
-    if os.path.exists(db) and not args.force:
-        print(f"Ya existe {db}; usa --force para regenerar el demo", file=sys.stderr)
-        return 1
+    marker = os.path.join(args.data_dir, DEMO_MARKER)
+
+    # Only a directory that we created can be overwritten, and only explicitly.
+    if os.path.exists(db):
+        if not os.path.exists(marker):
+            print(f"{db} no está marcado como DEMO; no se sobrescribe. Usa otro directorio.", file=sys.stderr)
+            return 1
+        if not args.force:
+            print(f"Ya existe un DEMO en {db}; usa --force para regenerarlo", file=sys.stderr)
+            return 1
+
     os.makedirs(args.data_dir, exist_ok=True)
     seed(db, state)
-    if args.admin_password:
-        if len(args.admin_password) < 12:
-            print("La contraseña debe tener al menos 12 caracteres", file=sys.stderr)
-            return 2
-        conn = noc_server.db_connect(db)
-        noc_server.init_db(conn)
-        conn.execute("INSERT INTO users(username,password_hash,role,created_at) VALUES(?,?,?,?) "
-                     "ON CONFLICT(username) DO UPDATE SET password_hash=excluded.password_hash,role=excluded.role",
-                     ("admin", noc_server.hash_password(args.admin_password), "admin", int(time.time())))
-        conn.commit()
-        conn.close()
+    with open(marker, "w", encoding="utf-8") as fh:
+        fh.write("directorio de datos DEMO generado por demo_seed.py\n")
+
+    password = os.environ.get("OPENNOC_ADMIN_PASSWORD", "")
+    if not password and args.with_admin:
+        password = sys.stdin.readline().rstrip("\n")
+    if password:
+        rc = _set_admin(db, password)
+        if rc:
+            return rc
+    else:
+        print("Aviso: no se creó usuario admin (define OPENNOC_ADMIN_PASSWORD o usa --with-admin)",
+              file=sys.stderr)
     print(f"demo ok db={db} state={state}")
     return 0
 

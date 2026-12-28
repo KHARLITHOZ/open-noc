@@ -3,6 +3,30 @@
 Formato basado en [Keep a Changelog](https://keepachangelog.com/es/1.1.0/).
 Versionado [SemVer](https://semver.org/lang/es/).
 
+## [1.1.0] - 2026-12-28
+
+### Corregido
+
+- Gráfica del dashboard: los selectores `latency`/`load` ahora leen `latency_ms`/`load1`.
+- Contador de alertas: cuenta solo alertas abiertas y se actualiza en cada vista.
+- Banner crítico: se oculta al resolverse las alertas o al cambiar de vista.
+
+### Añadido
+
+- MFA TOTP opcional (pyotp) con anti-repetición y códigos de recuperación de un solo uso.
+- Modo DEMO explícito y aislado, con directorio marcado y rechazo de sobrescritura.
+- `allow_mutations`, `trusted_proxies`, `allow_insecure_http` y validación de configuración.
+- `SO_PEERCRED` en el agente y temporales 0600 para validación DNS.
+- Pruebas frontend reales (Node + DOM), de MFA, de configuración y de aislamiento DEMO.
+- CI con análisis estático, pruebas, Gitleaks y Trivy sobre la imagen.
+- Documentación `docs/MFA.md` y `docs/SECURITY_REVIEW.md`.
+
+### Cambiado
+
+- Imagen base a `python:3.12-alpine` con `apk upgrade` (0 HIGH/CRITICAL).
+- La contraseña inicial del contenedor se escribe en `/data/.admin-password` (0600).
+- TLS obligatorio fuera de loopback salvo permiso explícito.
+
 ## [1.0.0] - 2026-12-28
 
 ### Añadido

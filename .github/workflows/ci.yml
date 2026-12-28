@@ -19,10 +19,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}
+      - name: Dependencias de análisis y MFA
+        run: pip install --disable-pip-version-check ruff pyotp
       - name: Compilar
         run: python -m compileall -q backend
-      - name: Pruebas
+      - name: Análisis estático
+        run: ruff check backend tests
+      - name: Pruebas backend
         run: python -m unittest discover -s tests -v
+      - name: Pruebas frontend (node)
+        run: node tests/frontend_test.js
 
   secrets:
     runs-on: ubuntu-latest
@@ -30,13 +36,19 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - uses: gitleaks/gitleaks-action@v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - name: Gitleaks sobre el historial
+        run: |
+          docker run --rm -v "$PWD:/repo" zricethezav/gitleaks:latest \
+            detect --source /repo --redact -v
 
-  docker:
+  image:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - name: Construir imagen
         run: docker build -f docker/Dockerfile -t opennoc:ci .
+      - name: Escaneo de vulnerabilidades (falla con HIGH/CRITICAL)
+        run: |
+          docker save opennoc:ci -o /tmp/open-noc.tar
+          docker run --rm -v /tmp:/scan aquasec/trivy:latest image \
+            --input /scan/open-noc.tar --severity HIGH,CRITICAL --exit-code 1
