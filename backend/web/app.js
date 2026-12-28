@@ -70,7 +70,7 @@ async function loadMe() {
   S.me = await api('/api/me'); $('#who').textContent = S.me.username + ' · ' + S.me.role;
 }
 const endpoints = { dashboard: '/api/dashboard', devices: '/api/devices', network: '/api/network', firewall: '/api/firewall', services: '/api/services', backups: '/api/backups', cloud: '/api/cloud', soc: '/api/soc', audit: '/api/audit' };
-const titles = { dashboard: 'Dashboard', devices: 'Device Manager', network: 'Red, DHCP y DNS', firewall: 'Firewall Manager', services: 'Service Manager', backups: 'Backup Center', cloud: 'Cloud & Deployments', soc: 'SOC Center', audit: 'Auditoría' };
+const titles = { dashboard: 'Dashboard', devices: 'Dispositivos', network: 'Red, DHCP y DNS', firewall: 'Firewall', services: 'Servicios', backups: 'Respaldos', cloud: 'Cloud & Deployments', soc: 'SOC Center', audit: 'Auditoría' };
 const exportTypes = { dashboard: 'devices', devices: 'devices', network: 'reservations', firewall: 'audit', services: 'audit', backups: 'audit', cloud: 'audit', soc: 'alerts', audit: 'audit' };
 
 async function loadView(view, silent = false) {
@@ -79,7 +79,9 @@ async function loadView(view, silent = false) {
   if (!silent) $('#content').innerHTML = '<div class="loading">Cargando datos reales…</div>';
   try {
     const d = await api(endpoints[view]);
-    S.data = d; render(view, d); $('#updated').textContent = 'Actualizado ' + new Date().toLocaleTimeString() + ' · auto 10 s'; applyFilter();
+    S.data = d; render(view, d);
+    if (d.alerts) { const b = $('#bellCount'); if (b) b.textContent = d.alerts.filter(a => !a.resolved_at).length; }
+    $('#updated').textContent = 'Actualizado ' + new Date().toLocaleTimeString() + ' · auto 10 s'; applyFilter();
   } catch (e) {
     if (e.message !== 'auth') {
       $('#content').innerHTML = `<div class="panel"><h2>Error</h2><p>${esc(e.message)}</p><button class="btn" id="retryBtn">Reintentar</button></div>`;
@@ -102,6 +104,7 @@ function render(view, d) {
 
 /* ---------- Dashboard ---------- */
 function metricValue(metrics, metric) {
+  if (metric === 'latency') metric = 'latency_ms';
   if (metric === 'traffic') {
     return metrics.map((m, i) => {
       if (!i) return { ts: m.ts, v: 0 };

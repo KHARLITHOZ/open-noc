@@ -16,6 +16,12 @@ No frontend dependencies, no cloud services, no telemetry.
 - **Optional** Dokploy (read-only API) and Docker integration.
 - DEMO mode with synthetic data that never touches the host.
 
+## Screenshots (DEMO mode)
+
+![Dashboard](docs/captures/dashboard-demo.png)
+![Device inventory](docs/captures/devices-demo.png)
+![SOC center](docs/captures/soc-demo.png)
+
 ## Requirements
 
 - Linux with systemd (agent and collector).

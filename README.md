@@ -16,6 +16,12 @@ Sin dependencias externas de frontend, sin servicios en la nube y sin telemetrí
 - Integración **opcional** con Dokploy (API de solo lectura) y Docker.
 - Modo DEMO con datos ficticios, sin tocar el host.
 
+## Capturas (modo DEMO)
+
+![Dashboard](docs/captures/dashboard-demo.png)
+![Inventario de dispositivos](docs/captures/devices-demo.png)
+![SOC Center](docs/captures/soc-demo.png)
+
 ## Requisitos
 
 - Linux con systemd (para el agente y el colector).
